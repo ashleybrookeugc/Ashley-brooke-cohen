@@ -141,7 +141,7 @@ export async function retrieveIndexedEvidence(github,text,{activeWork,kind=autho
   const active=()=>add('ACTIVE_WORK.md',activeWork,kind==='current'?7000:3000,null,'current_state_projection');
   // Read-only professional knowledge lane; fixed owner/path allowlist.
   // Existing action and authorization gates remain outside this function.
-  const professional=/\b(?:acting|meisner|stanislavski|stanislavsky|hagen|adler|strasberg|chekhov|chubbuck|spolin|viewpoints|linklater|grotowski|boal|practical aesthetics|psychological gesture|sense memory|affective memory|self[- ]tapes?|auditions?|cinematography|camera placement|camera movement|lighting|photography)\b/i.test(text);
+  const professional=/\b(?:acting|meisner|stanislavski|stanislavsky|hagen|adler|strasberg|chekhov|chubbuck|spolin|lecoq|physical theatre|theater games|viewpoints|linklater|grotowski|boal|practical aesthetics|psychological gesture|sense memory|affective memory|self[- ]tapes?|auditions?|cinematography|camera placement|camera movement|lighting|photography)\b/i.test(text);
   if(professional && kind==='current') {
     const path='research/filmmaking-ugc-ux/2026-11-28-professional-performance-knowledge.md';
     const index=await read('PROJECT_INDEX.md');
