@@ -91,6 +91,35 @@ function selectWikiEvidence(content,path,text,budget,anchor) {
   return {...selectParagraphs(scope,text,budget),source_characters:content.length,...(anchor?{section_anchor:anchor,paragraph_scope:'indexed section'}:{})};
 }
 
+// Internal read-only library helper. The caller must authenticate the owner
+// before exposing any result. Neither query nor source text controls the repo.
+export async function readProfessionalLibrary(github,{document=null}={}) {
+  const hub='research/filmmaking-ugc-ux/2026-11-28-professional-performance-knowledge.md';
+  const prefix='research/filmmaking-ugc-ux/2026-11-28-source-';
+  const read=async path=>{
+    const file=await github.readFile(WRITE_REPO,path);
+    if(!file?.sha||typeof file.content!=='string')throw Error('unversioned library source');
+    return file;
+  };
+  const index=await read('PROJECT_INDEX.md');
+  if(!index.content.includes(hub))throw Error('library not indexed');
+  const root=await read(hub);
+  const entries=[{path:hub,title:'Professional performance and camera craft'}];
+  const seen=new Set([hub]);
+  for(const match of root.content.matchAll(/\[([^\]]+)\]\(([^)\s]+)\)/g)) {
+    const target=wikiTarget(match[2],hub);
+    if(!target?.path.startsWith(prefix)||seen.has(target.path))continue;
+    seen.add(target.path);
+    entries.push({path:target.path,title:match[1]});
+  }
+  if(document!==null) {
+    if(!entries.some(e=>e.path===document))throw Error('document not in indexed library');
+    const file=document===hub?root:await read(document);
+    return {path:document,sha:file.sha,content:file.content,original_url:file.content.match(/^- canonical_url: (https?:\/\/\S+)$/m)?.[1]||null};
+  }
+  return {hub,hub_sha:root.sha,index_sha:index.sha,entries};
+}
+
 export async function retrieveIndexedEvidence(github,text,{activeWork,kind=authorityKind(text),scope=null}={}) {
   const sources=[],missing=[],navigation=[],visited=new Set();let routing_source=null,used=0;
   const limit=16000,maxSources=4,query=text+(scope?' '+scope:'');
@@ -129,7 +158,7 @@ export async function retrieveIndexedEvidence(github,text,{activeWork,kind=autho
         }
       }
     } else missing.push({path,reason:'professional_authority_not_indexed'});
-    active();
+    if(!sources.length)active();
   }
   else if(kind==='current') active();
   else {
