@@ -324,26 +324,45 @@ function completionAssessment(authority) {
   };
 }
 export function createControlService({github,router,store,now=()=>Date.now(),packetTtlMs=300000,observe=()=>{},deployment=null}) {
-  const state = async ({refresh=false,requiredFacts=[],requiredFactKeys=[]}={}) => {
+  const activePacket = async (refresh=false) => {
     const key='active-work.v1';
     if(refresh) await store.invalidateContextPacket(key);
     let packet=await store.getContextPacket(key);
-    let reused=Boolean(packet);
-    if(packet&&!Array.isArray(packet.facts)){packet=null;reused=false;}
-    if(!packet){const source=await github.readFile(WRITE_REPO,'ACTIVE_WORK.md');const created_at=new Date(now()).toISOString();packet={raw_content:source.content,projects:parseActiveWork(source.content),facts:parseCanonicalFacts(source.content),source:{repo:WRITE_REPO,path:'ACTIVE_WORK.md',sha:source.sha},created_at,expires_at:new Date(now()+packetTtlMs).toISOString()};await store.putContextPacket(key,packet);}
-    const prior_state=createPriorStateReceipt(packet,requiredFacts.length?requiredFacts:requiredFactKeys);
-    return {routing_diagnostics:{version:'control-routing-failure.v1',storage:'control_interactions.route_json'},ambiguity_gate:{version:'authoritative-ambiguity.v1'},projects:packet.projects,source:packet.source,context:{status:reused?'reused':'refreshed',created_at:packet.created_at,expires_at:packet.expires_at},fact_keys:[...new Set(packet.facts.map(f=>f.key))],prior_state,queues:await store.listQueues(),history:await store.listHistory(20)};
+    if(packet&&!Array.isArray(packet.facts)) packet=null;
+    if(packet&&!github.readFileIfChanged) return {packet,status:'reused'};
+    const etag=packet?.etag;
+    const source=github.readFileIfChanged ? await github.readFileIfChanged(WRITE_REPO,'ACTIVE_WORK.md',etag)
+      : await github.readFile(WRITE_REPO,'ACTIVE_WORK.md');
+    if(!source) {
+      if(packet&&etag) return {packet,status:'reused'};
+      throw new Error('The current work document could not be verified');
+    }
+    if(packet&&packet.source.sha===source.sha&&etag===source.etag) return {packet,status:'reused'};
+    const time=now();
+    packet={raw_content:source.content,projects:parseActiveWork(source.content),facts:parseCanonicalFacts(source.content),
+      source:{repo:WRITE_REPO,path:'ACTIVE_WORK.md',sha:source.sha},etag:source.etag??null,
+      created_at:new Date(time).toISOString(),expires_at:new Date(time+packetTtlMs).toISOString()};
+    await store.putContextPacket(key,packet);
+    return {packet,status:'refreshed'};
   };
+  async function projectState({packet,status},requiredFacts=[],historyLimit=20) {
+    const [queues,history]=await Promise.all([store.listQueues(),store.listHistory(historyLimit)]);
+    return {routing_diagnostics:{version:'control-routing-failure.v1',storage:'control_interactions.route_json'},ambiguity_gate:{version:'authoritative-ambiguity.v1'},
+      projects:packet.projects,source:packet.source,context:{status,created_at:packet.created_at,expires_at:packet.expires_at},
+      prior_state:createPriorStateReceipt(packet,requiredFacts),fact_keys:[...new Set(packet.facts.map(f=>f.key))],queues,history};
+  }
+  const state = async ({refresh=false,requiredFacts=[],requiredFactKeys=[]}={}) =>
+    projectState(await activePacket(refresh),requiredFacts.length?requiredFacts:requiredFactKeys);
   return {
     state,
     async myWork() {
       try {
         const [activeWork,history,queues]=await Promise.all([
-          github.readFile(WRITE_REPO,'ACTIVE_WORK.md'),
+          activePacket().then(({packet})=>packet),
           store.listHistory(50),
           store.listQueues()
         ]);
-        return buildMyWorkProjection({activeWork:activeWork.content,activeSha:activeWork.sha,history,queues,generatedAt:new Date(now()).toISOString()});
+        return buildMyWorkProjection({activeWork:activeWork.raw_content,activeSha:activeWork.source.sha,history,queues,generatedAt:new Date(now()).toISOString()});
       } catch {
         return buildMyWorkProjection({sourceStatus:'unavailable',generatedAt:new Date(now()).toISOString()});
       }
@@ -376,9 +395,9 @@ export function createControlService({github,router,store,now=()=>Date.now(),pac
           handoff:{status:'conversation_active',can_clear:false,message:'No milestone was advanced and no worker was started.'},
           model_selection:{provider:'none',calls:0,task:'milestone-freshness'}};
       }
-      const initial=await state({refresh:refreshContext===true});
-      // Scope each requested fact against the actual canonical facts, not the de-duplicated key list.
-      const packet=await store.getContextPacket('active-work.v1');
+      const current=await activePacket(refreshContext===true);
+      const {packet}=current;
+      const initial=await projectState(current,[],1);
       mark('current_work',{source:initial.source,cache:initial.context.status,source_characters:packet?.raw_content?.length||0});
       const facts=packet?.facts||[];
       const recentConversation={turns:history.map(({role,text})=>({role,content:text})),truncated:false};
@@ -450,7 +469,7 @@ export function createControlService({github,router,store,now=()=>Date.now(),pac
       const scoped=triage.mode==='priority_advice'
         ? requiredFactKeys.map(key=>({key:normalizeFactKey(key),section:ambiguity_gate.section}))
         : requestedFacts(factText,facts,initial.projects,[...requiredFactKeys,...(readOnlyAssessment(text)&&maryKateSection(ambiguity_gate.section)?assessmentKeys.length?assessmentKeys:['current-stage']:[])]).map(request=>({...request,section:request.section||ambiguity_gate.section}));
-      const snapshot=scoped.length?await state({requiredFacts:scoped}):initial;
+      const snapshot=scoped.length?{...initial,prior_state:createPriorStateReceipt(packet,scoped)}:initial;
       snapshot.ambiguity_gate=ambiguity_gate;
       snapshot.conversation_history=history;
       snapshot.triage=triage;
@@ -520,6 +539,10 @@ export function createControlService({github,router,store,now=()=>Date.now(),pac
         route.proposal.reviewed_sha=reviewed.sha;
       }
       mark('safety',{route_kind:route.route_kind,mutation_proposed:Boolean(route.proposal)});
+      if(!route.model_selection) {
+        const calls=trace.stages.filter(step=>step.stage==='model_metrics'&&step.attempted);
+        route.model_selection={provider:calls.at(-1)?.provider||'none',calls:calls.length,task:triage.mode};
+      }
       const interaction=await store.addInteraction({raw_text:text.trim(),route:{...route,retrieval_trace:trace}});
       let item=null;
       if(route.proposal) item=await store.addQueueItem({interaction_id:interaction.id,...route});
@@ -528,7 +551,7 @@ export function createControlService({github,router,store,now=()=>Date.now(),pac
         : {status:'conversation_active',can_clear:false,message:'This is still a conversation. No task or GitHub change has been claimed.'};
       mark('response',{response_type:route.route_kind,queue_item_created:Boolean(item)});
       try {observe(trace);} catch { /* Diagnostics must not alter authorization or availability. */ }
-      return {retrieval_trace:trace,interaction_id:interaction.id,conversation_id:conversationId,plain_summary:route.plain_summary,...(technicalSummary?{technical_summary:technicalSummary}:{}),responsibility:route.responsibility,route_kind:route.route_kind,queue_item:item,handoff,triage,...(route.model_selection?{model_selection:route.model_selection}:{model_selection:{provider:'workers-ai',calls:1,task:triage.mode}})};
+      return {retrieval_trace:trace,interaction_id:interaction.id,conversation_id:conversationId,plain_summary:route.plain_summary,...(technicalSummary?{technical_summary:technicalSummary}:{}),responsibility:route.responsibility,route_kind:route.route_kind,queue_item:item,handoff,triage,model_selection:route.model_selection};
       } catch(error) {mark('failure',{code:error?.code||'invalid_request',first_failed_stage:trace.stages.at(-1)?.stage});error.retrieval_trace=trace;try {observe(trace);} catch {} throw error;}
     },
     async approve(id,note='') {

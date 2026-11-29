@@ -120,7 +120,7 @@ test('difficulty is based on requested work, not project keywords or the previou
 
 test('ordinary advice uses at most one existing provider call and no provider fallback',async()=>{
   let calls=0,fallback=0;
-  const router=createPolicyRoutingAdapter({}, {deterministic:{route:async()=>null},workers:{route:async()=>{calls++;return answer;}},openrouter:{route:async()=>{fallback++;return answer;}}});
+  const router=createPolicyRoutingAdapter({}, {deterministic:{route:async()=>null},workers:{route:async(_text,_context,{observeModel})=>{calls++;observeModel({provider:'workers-ai',attempted:true});return answer;}},openrouter:{route:async()=>{fallback++;return answer;}}});
   const run=setup(router);
   const result=await run.service.capture('How can you help me?');
   assert.equal(calls,1);assert.equal(fallback,0);assert.equal(result.model_selection.calls,1);

@@ -7,9 +7,10 @@ const api = 'https://api.github.com';
 const headers = token => ({authorization:'Bearer '+token,accept:'application/vnd.github+json','x-github-api-version':'2022-11-28','user-agent':'AshleyControlPlane/1.0'});
 
 export function createGitHubAdapter({fetchImpl=fetch, tokenProvider}) {
-  async function request(url, options, scope) {
+  async function request(url, options, scope, {conditional=false}={}) {
     const token = await tokenProvider(scope);
     const response = await fetchImpl(api+url,{...options,headers:{...headers(token),...(options?.headers||{})}});
+    if (conditional && response.status === 304) return null;
     if (!response.ok) {
       await response.text();
       const error=new Error(scope==='write'&&response.status===409?'GitHub rejected the write because the canonical file changed first. Mary Kate did not overwrite it.':'GitHub '+response.status);
@@ -17,8 +18,11 @@ export function createGitHubAdapter({fetchImpl=fetch, tokenProvider}) {
       error.status=response.status===409?409:502;
       throw error;
     }
-    return response.json();
+    const data=await response.json();
+    return conditional ? {data,etag:response.headers.get('etag')} : data;
   }
+  const filePath=(repo,path,ref)=>'/repos/'+repo+'/contents/'+path+'?ref='+encodeURIComponent(ref);
+  const decode=data=>({content:decodeURIComponent(escape(atob(data.content.replace(/\s/g,'')))),sha:data.sha});
   return {
     async readMainRevision(repo) {
       if (!READ_REPOS.has(repo)) throw new Error('Repository is not readable');
@@ -27,8 +31,13 @@ export function createGitHubAdapter({fetchImpl=fetch, tokenProvider}) {
     },
     async readFile(repo,path,ref='main') {
       if (!READ_REPOS.has(repo)) throw new Error('Repository is not readable');
-      const data = await request('/repos/'+repo+'/contents/'+path+'?ref='+encodeURIComponent(ref),{},'read');
-      return {content:decodeURIComponent(escape(atob(data.content.replace(/\s/g,'')))),sha:data.sha};
+      return decode(await request(filePath(repo,path,ref),{},'read'));
+    },
+    async readFileIfChanged(repo,path,etag) {
+      if (!READ_REPOS.has(repo)) throw new Error('Repository is not readable');
+      const options=etag ? {headers:{'if-none-match':etag}} : {};
+      const response=await request(filePath(repo,path,'main'),options,'read',{conditional:true});
+      return response ? {...decode(response.data),etag:response.etag} : null;
     },
     async writeFile(repo,path,content,sha,message) {
       if (repo !== WRITE_REPO) throw new Error('Writes are restricted to research-vault');
@@ -184,14 +193,31 @@ export function readOnlyTextResult(data,identity) {
   return validateModelRoute({route_kind:'temporary_context',responsibility:'ai_can_handle',confidence:'medium',plain_summary:answer.trim()},identity);
 }
 
+function observedUsage(data) {
+  const tokens=data?.usage;
+  const fields={prompt_tokens:tokens?.prompt_tokens,completion_tokens:tokens?.completion_tokens,
+    total_tokens:tokens?.total_tokens,cached_tokens:tokens?.prompt_tokens_details?.cached_tokens};
+  return Object.fromEntries(Object.entries(fields).filter(([,value])=>Number.isSafeInteger(value)&&value>=0));
+}
+
+async function observeInference(call, provider, model, observeModel) {
+  const started=Date.now();
+  let data;
+  try {
+    data=await call();
+    return data;
+  } finally {
+    observeModel({provider,model,attempted:true,latency_ms:Date.now()-started,usage:observedUsage(data)});
+  }
+}
+
 export function createWorkersAiRoutingAdapter(env) {
   return { async route(input,context,{observeModel=()=>{}}={}) {
     if(!env.AI) throw Object.assign(new Error('Workers AI is unavailable'),{code:'inference_unavailable',status:503});
     if(unresolvedFollowup(input,context)) return {route_kind:'temporary_context',responsibility:'ai_can_handle',confidence:'low',plain_summary:'What do you mean by “'+input.trim()+'”?',why:'clarification_required:unresolved_followup_terms'};
-    const readOnly=isReadOnlyIntent(context),model=env.CONTROL_WORKERS_AI_MODEL||'@cf/meta/llama-3.1-8b-instruct-fp8',started=Date.now();
-    const data=await env.AI.run(model,{messages:modelPrompt(input,context),...(readOnly?{}:{tools:[CONTROL_ROUTE_TOOL]}),max_tokens:700,temperature:0});
-    const usage=Object.fromEntries(['prompt_tokens','completion_tokens','total_tokens'].filter(key=>Number.isFinite(data?.usage?.[key])).map(key=>[key,data.usage[key]]));
-    observeModel({provider:'workers-ai',model,latency_ms:Date.now()-started,usage});
+    const readOnly=isReadOnlyIntent(context),model=env.CONTROL_WORKERS_AI_MODEL||'@cf/meta/llama-3.1-8b-instruct-fp8';
+    const prompt={messages:modelPrompt(input,context),...(readOnly?{}:{tools:[CONTROL_ROUTE_TOOL]}),max_tokens:700,temperature:0};
+    const data=await observeInference(()=>env.AI.run(model,prompt),'workers-ai',model,observeModel);
     const identity={provider:'workers-ai',model,secrets:[env.CONTROL_OPENROUTER_API_KEY,env.CONTROL_MODEL_API_KEY,env.CONTROL_GITHUB_APP_PRIVATE_KEY]};
     return readOnly?readOnlyTextResult(data,identity):workersToolResult(data,identity);
   }};
@@ -202,11 +228,12 @@ export function createOpenRouterFreeAdapter(env,{fetchImpl=fetch}={}) {
     if(!env.CONTROL_OPENROUTER_API_KEY) throw new Error('OpenRouter free fallback is not configured');
     const model=env.CONTROL_OPENROUTER_MODEL||'openrouter/free';
     if(!model.endsWith(':free')&&model!=='openrouter/free') throw new Error('OpenRouter fallback must use a free model');
-    const response=await fetchImpl('https://openrouter.ai/api/v1/chat/completions',{method:'POST',headers:{authorization:'Bearer '+env.CONTROL_OPENROUTER_API_KEY,'content-type':'application/json'},body:JSON.stringify({model,messages:modelPrompt(input,context),temperature:0,max_tokens:700})});
-    if(!response.ok) throw new Error('OpenRouter '+response.status);
-    const data=await response.json();
-    const usage=Object.fromEntries(['prompt_tokens','completion_tokens','total_tokens'].filter(key=>Number.isFinite(data?.usage?.[key])).map(key=>[key,data.usage[key]]));
-    observeModel({provider:'openrouter',model,usage});
+    const request={method:'POST',headers:{authorization:'Bearer '+env.CONTROL_OPENROUTER_API_KEY,'content-type':'application/json'},body:JSON.stringify({model,messages:modelPrompt(input,context),temperature:0,max_tokens:700})};
+    const data=await observeInference(async()=>{
+      const response=await fetchImpl('https://openrouter.ai/api/v1/chat/completions',request);
+      if(!response.ok) throw new Error('OpenRouter '+response.status);
+      return response.json();
+    },'openrouter',model,observeModel);
     const identity={provider:'openrouter',model,secrets:[env.CONTROL_OPENROUTER_API_KEY,env.CONTROL_MODEL_API_KEY,env.CONTROL_GITHUB_APP_PRIVATE_KEY]};
     return isReadOnlyIntent(context)?readOnlyTextResult(data,identity):textModelResult(data,identity);
   }};
@@ -215,6 +242,8 @@ export function createOpenRouterFreeAdapter(env,{fetchImpl=fetch}={}) {
 export function createPolicyRoutingAdapter(env,{workers=createWorkersAiRoutingAdapter(env),openrouter=createOpenRouterFreeAdapter(env),deterministic=createDeterministicRoutingAdapter()}={}) {
   return { async route(input,context,options={}) {
     const local=await deterministic.route(input,context); if(local) return local;
+    if(context?.triage?.max_model_calls===0)
+      throw Object.assign(new Error('This request requires a local answer.'),{code:'model_budget_exhausted',status:503});
     try { return await workers.route(input,context,options); } catch(error) {
       if(!/429|quota|capacity|unavailable|Workers AI/i.test(String(error?.message||error))) throw error;
       if(context?.triage?.max_model_calls===1) {

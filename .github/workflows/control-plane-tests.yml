@@ -2,17 +2,25 @@ name: Control plane regressions
 on:
   push:
     branches: [main]
-    paths: ['src/control/**','src/control-worker.js','src/auth-worker.js','src/router-worker.js','src/worker.js','public/control/**','migrations/0004_control_plane.sql','test/**','tests/**','package.json','wrangler.jsonc','.github/workflows/control-plane-tests.yml']
+    paths: ['src/control/**','src/control-worker.js','src/auth-worker.js','src/router-worker.js','src/worker.js','public/control/**','migrations/**','src/local-workers/**','src/video-testing/**','tools/video-testing/**','scripts/run-control-regressions.mjs','test/**','tests/**','package.json','wrangler.jsonc','.github/workflows/control-plane-tests.yml']
   pull_request:
-    paths: ['src/control/**','src/control-worker.js','src/auth-worker.js','src/router-worker.js','src/worker.js','public/control/**','migrations/0004_control_plane.sql','test/**','tests/**','package.json','wrangler.jsonc']
+    paths: ['src/control/**','src/control-worker.js','src/auth-worker.js','src/router-worker.js','src/worker.js','public/control/**','migrations/**','src/local-workers/**','src/video-testing/**','tools/video-testing/**','scripts/run-control-regressions.mjs','test/**','tests/**','package.json','wrangler.jsonc','.github/workflows/control-plane-tests.yml']
+concurrency:
+  group: control-regressions-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with: {node-version: 22}
       - run: npm install
-      - run: npm test
+      - run: node scripts/run-control-regressions.mjs
       - run: npm run check:my-work-requirements
       - run: npm run check:worker
