@@ -147,4 +147,5 @@ test('My Work API and page stay behind existing admin authentication',async()=>{
   assert.ok(admin>=0);
   assert.ok(source.indexOf("path==='/control/my-work'",admin)>admin);
   assert.ok(source.indexOf("path==='/api/control/my-work'",admin)>admin);
+  assert.ok(source.indexOf("path==='/api/control/automations'",admin)>admin);
 });
