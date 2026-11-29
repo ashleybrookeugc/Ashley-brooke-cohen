@@ -97,6 +97,7 @@ export function appsFromServingVersion(version) {
     : null;
   return {deployment, apps: [
     {name: 'Mary Kate Command Center', link: '/control/my-work/', access: 'Private'},
+    {name: 'Knowledge Library', link: '/control/library/', access: 'Private'},
     {name: 'NYC Pop-Up Radar', link: '/nyfw-pop-ups/', access: 'Public'},
   ]};
 }

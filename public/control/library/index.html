@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Knowledge Library · Mary Kate</title>
+<style>
+body{font:16px/1.55 system-ui,sans-serif;background:#faf8f4;color:#222;margin:0}
+main{max-width:56rem;margin:auto;padding:1.5rem} h1{margin:.6rem 0 1.4rem}
+a{color:#55388b} input{font:inherit;width:min(100%,30rem);padding:.6rem;box-sizing:border-box;border:1px solid #837f87;border-radius:.4rem}
+ul{padding-left:1.2rem} li{margin:.55rem 0} button{font:inherit;color:#55388b;border:0;background:none;text-align:left;padding:.35rem;cursor:pointer;text-decoration:underline}
+article{margin-top:1.5rem;padding:1rem;border:1px solid #ddd7df;background:white;border-radius:.6rem}
+pre{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<main>
+<a href="/control/my-work/">Command Center</a>
+<h1>Knowledge Library</h1>
+<label for="search">Search professional sources</label><br>
+<input id="search" type="search">
+<p id="status" role="status">Loading the library…</p>
+<ul id="entries"></ul>
+<article id="document" hidden>
+<a id="original" hidden rel="noreferrer">Open original source</a>
+<pre id="content" tabindex="-1"></pre>
+</article>
+</main>
+<script>
+const byId=id=>document.getElementById(id);
+let entries=[],selection=0;
+async function read(path){
+  const r=await fetch('/api/control/library'+(path?'?document='+encodeURIComponent(path):''));
+  if(!r.ok)throw Error('Library unavailable');
+  return r.json();
+}
+async function openDocument(entry){
+  const request=++selection;
+  byId('document').hidden=true;
+  byId('status').textContent='Loading '+entry.title+'…';
+  try {
+    const record=await read(entry.path);
+    if(request!==selection)return;
+    const source=byId('original');
+    source.hidden=true;
+    source.removeAttribute('href');
+    if(record.original_url){
+      const url=new URL(record.original_url);
+      if(['https:','http:'].includes(url.protocol)&&!url.username&&!url.password){source.href=url.href;source.hidden=false;}
+    }
+    byId('content').textContent=record.content;
+    byId('document').hidden=false;
+    byId('content').focus();
+    byId('status').textContent=entry.title;
+  }catch{if(request===selection)byId('status').textContent='This document could not be loaded.';}
+}
+function render(){
+  const term=byId('search').value.trim().toLowerCase();
+  const rows=entries.filter(entry=>entry.title.toLowerCase().includes(term));
+  byId('entries').replaceChildren(...rows.map(entry=>{
+    const row=document.createElement('li'), button=document.createElement('button');
+    button.type='button';button.textContent=entry.title;button.onclick=()=>openDocument(entry);
+    row.append(button);return row;
+  }));
+  byId('status').textContent=rows.length?rows.length+' documents':'No matching documents.';
+}
+byId('search').oninput=render;
+read().then(data=>{entries=data.entries;render();}).catch(()=>{byId('status').textContent='The library could not be refreshed.';});
+</script>
+</body>
+</html>
