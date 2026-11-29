@@ -105,7 +105,28 @@ export async function retrieveIndexedEvidence(github,text,{activeWork,kind=autho
     if(!selected.excerpts.length)missing.push({path,reason:anchor?'indexed_section_empty_or_missing':'no_matching_paragraphs'});
   };
   const active=()=>add('ACTIVE_WORK.md',activeWork,kind==='current'?7000:3000,null,'current_state_projection');
-  if(kind==='current') active();
+  // Read-only professional knowledge lane; fixed owner/path allowlist.
+  // Existing action and authorization gates remain outside this function.
+  const professional=/\b(?:acting|meisner|stanislavski|hagen|self[- ]tape|audition|cinematography|camera placement|camera movement|lighting|photography)\b/i.test(query);
+  if(professional && ['current','creator','video'].includes(kind)) {
+    const path='research/filmmaking-ugc-ux/2026-11-28-professional-performance-knowledge.md';
+    const index=await read('PROJECT_INDEX.md');
+    if(index?.sha && typeof index.content==='string' && index.content.includes(path)) {
+      routing_source={repo:WRITE_REPO,path:'PROJECT_INDEX.md',sha:index.sha,sha_kind:'blob'};
+      const root=await read(path);
+      navigation.push({from:'PROJECT_INDEX.md',to:path,reason:'professional knowledge index',status:root?.sha?'retrieved':'unavailable'});
+      add(path,root,5000,null,'professional_knowledge');
+      if(root?.sha && typeof root.content==='string') {
+        for(const child of linkedCandidates(root.content,path,query).filter(x=>x.path.startsWith('research/filmmaking-ugc-ux/2026-11-28-source-')).slice(0,2)) {
+          const leaf=await read(child.path);
+          navigation.push({from:path,to:child.path,reason:'professional source',status:leaf?.sha?'retrieved':'unavailable'});
+          add(child.path,leaf,3000,child.anchor,'professional_source');
+        }
+      }
+    } else missing.push({path,reason:'professional_authority_not_indexed'});
+    active();
+  }
+  else if(kind==='current') active();
   else {
     if(['tests','video'].includes(kind))active();
     const index=await read('PROJECT_INDEX.md');
