@@ -1,3 +1,5 @@
+import {readProfessionalLibrary} from './control/retrieval.js';
+import libraryPage from '../public/control/library/index.html';
 import {AUTOMATION_OBSERVATION_SCHEMA,appsFromServingVersion,createAutomationObservations} from './control/automation-observations.js';
 import {projectRoutingOutcome} from './control/outcome.js';
 import app,{isAdmin} from './auth-worker.js';
@@ -70,6 +72,20 @@ async function control(request,env) {
     await ensureSchema(env);return workerTelemetry(request,env);
   }
   if(!await isAdmin(request,env)) return new URL(request.url).pathname.startsWith('/api/')?json({error:'Unauthorized'},401):new Response(null,{status:303,headers:{location:'/admin/login','cache-control':'no-store'}});
+  if(path==='/control/library'&&request.method==='GET') {
+    return new Response(libraryPage,{headers:{'content-type':'text/html;charset=UTF-8','cache-control':'no-store','x-content-type-options':'nosniff','content-security-policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"}});
+  }
+  if(path==='/api/control/library'&&request.method==='GET') {
+    const document=new URL(request.url).searchParams.get('document');
+    if(document!==null&&!/^[a-z0-9/_.-]{1,240}$/i.test(document)) return json({error:'Document unavailable'},404);
+    const github=createGitHubAdapter({tokenProvider:createGitHubAppTokenProvider(env)});
+    try {
+      const library=await readProfessionalLibrary(github,{document});
+      return library?json(library):json({error:'Document unavailable'},404);
+    } catch {
+      return json({error:'The library could not be refreshed from GitHub.'},503);
+    }
+  }
   if(path==='/api/control/acceptance/case-e'){
     if(request.method!=='POST') return json({error:'Method not allowed'},405);
     if(request.headers.get('origin')!==new URL(request.url).origin) return json({error:'Same-origin request required'},403);
