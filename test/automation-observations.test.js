@@ -38,7 +38,7 @@ test('a conditional GitHub read reuses the same blob, then replaces changed fact
   latest = 2;
   assert.equal((await core.state()).source.sha,'blob2');
   assert.deepEqual(requests,[undefined,'"v1"','"v1"']);
-  assert.rejects(() => github.readFileIfChanged('other/owner','ACTIVE_WORK.md'), /not readable/);
+  await assert.rejects(() => github.readFileIfChanged('other/owner','ACTIVE_WORK.md'), /not readable/);
 });
 
 test('usage and regression receipts dedupe by run, preserve unknown usage and omit private inputs', async t => {
