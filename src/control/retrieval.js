@@ -50,8 +50,9 @@ function wikiTarget(reference,from='PROJECT_INDEX.md') {
   return {path,anchor:anchor||null};
 }
 function queryTerms(text) {
+  const craftExtra=/self[- ]tape|audition/i.test(text)?' self tape audition backstage sag foundation':/psychological gesture|chekhov/i.test(text)?' chekhov psychological gesture backstage techniques':/stanislavsk[ iy]/i.test(text)?' stanislavski stagemilk methods':/sense memory|affective memory|personalizing/i.test(text)?' strasberg sense memory new collective personalizing':'';
   const extra=/contentease|creator workflow/i.test(text)?' ugc creator workflow campaign source proof':/telemetry/i.test(text)?' telemetry heartbeat acceptance lifecycle':/video/i.test(text)?' video analyzer acceptance unfinished correction':'';
-  return [...new Set((String(text).toLowerCase().concat(extra).match(/[a-z][a-z0-9-]{2,}/g)||[]).filter(x=>!['what','which','why','with','that','this','should','about','have','from','does','happened','actually','meant','the','and','for','next'].includes(x)))];
+  return [...new Set((String(text).toLowerCase().concat(extra,craftExtra).match(/[a-z][a-z0-9-]{2,}/g)||[]).filter(x=>!['what','which','why','with','that','this','should','about','have','from','does','happened','actually','meant','the','and','for','next'].includes(x)))];
 }
 function linkedCandidates(content,from,text) {
   const terms=queryTerms(text),links=[];let heading='';
@@ -98,7 +99,11 @@ export async function retrieveIndexedEvidence(github,text,{activeWork,kind=autho
     if(visited.has(path)||sources.length>=maxSources)return;
     visited.add(path);
     if(!file?.sha||typeof file.content!=='string'){missing.push({path,reason:'unversioned_or_missing'});return;}
-    const selected=selectWikiEvidence(file.content,path,query,Math.min(budget,limit-used),anchor);
+    const available=Math.min(budget,limit-used);
+    // A small individual source must retain its original URL, appraisal and limits.
+    const selected=role==='professional_source' && file.content.length<=available
+      ? {excerpts:[{section:'complete source record',text:file.content}],source_characters:file.content.length,selected_characters:file.content.length,truncated:false,selection:'whole professional source record'}
+      : selectWikiEvidence(file.content,path,query,available,anchor);
     used+=selected.selected_characters;
     sources.push({source:{repo:WRITE_REPO,path,sha:file.sha,sha_kind:'blob'},role,...selected});
     if(selected.omitted_fields?.some(key=>['stop','status','acceptance_boundary','full_requirements','limitations'].includes(key)))missing.push({path,reason:'outcome_qualification_omitted'});
@@ -107,8 +112,8 @@ export async function retrieveIndexedEvidence(github,text,{activeWork,kind=autho
   const active=()=>add('ACTIVE_WORK.md',activeWork,kind==='current'?7000:3000,null,'current_state_projection');
   // Read-only professional knowledge lane; fixed owner/path allowlist.
   // Existing action and authorization gates remain outside this function.
-  const professional=/\b(?:acting|meisner|stanislavski|hagen|self[- ]tape|audition|cinematography|camera placement|camera movement|lighting|photography)\b/i.test(query);
-  if(professional && ['current','creator','video'].includes(kind)) {
+  const professional=/\b(?:acting|meisner|stanislavski|stanislavsky|hagen|adler|strasberg|chekhov|chubbuck|spolin|viewpoints|linklater|grotowski|boal|practical aesthetics|psychological gesture|sense memory|affective memory|self[- ]tapes?|auditions?|cinematography|camera placement|camera movement|lighting|photography)\b/i.test(text);
+  if(professional && kind==='current') {
     const path='research/filmmaking-ugc-ux/2026-11-28-professional-performance-knowledge.md';
     const index=await read('PROJECT_INDEX.md');
     if(index?.sha && typeof index.content==='string' && index.content.includes(path)) {
